@@ -42,8 +42,11 @@ class Lock {
 struct Ref {
     string id, resume;
     bool direct_ssh = false;
+    string track_id{};
     // A direct destination lives outside the namespace of configured IDs.
     string key() const {
+        if (!track_id.empty())
+            return "track=" + track_id;
         return direct_ssh ? "ssh=" + id + (resume.empty() ? "" : ":" + resume) : id;
     }
     bool operator==(const Ref &) const = default;
@@ -72,6 +75,7 @@ struct Job {
     Mode mode;
     bool read_only;
     string ssh_destination{};
+    bool track_tmux = false;
 };
 using Config = std::map<string, Job>;
 void check_ref(const Ref &);
@@ -79,6 +83,11 @@ void check_path(const string &);
 Config load_config(const fs::path &root);
 Job resolve(const Config &, const Ref &);
 int execute(const Ref &, const Job &, bool restoring);
+string new_track_id();
+void forget_ssh(const fs::path &, const Ref &);
+bool has_ssh_record(const Ref &, const Job &);
+int tracked_ssh(const Ref &, const Job &);
+int spawn_job(const Job &, int output = -1);
 Snapshot decode(const string &);
 string encode(const Snapshot &);
 

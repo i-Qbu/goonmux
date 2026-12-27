@@ -45,6 +45,13 @@ optional<Ref> binding(const string &s) {
     auto parts = split(s, ':');
     if (parts.size() > 2 || parts.back().empty())
         throw runtime_error("Invalid pane binding");
+    if (parts.front().starts_with("track=")) {
+        if (parts.size() != 2 || parts.front().size() != 38)
+            throw runtime_error("Invalid tracked SSH binding");
+        Ref ref{parts.back(), "", true, parts.front().substr(6)};
+        check_ref(ref);
+        return ref;
+    }
     bool direct = parts.front().starts_with("ssh=");
     Ref ref{direct ? parts.front().substr(4) : parts.front(), parts.size() == 2 ? parts[1] : "",
             direct};
@@ -184,6 +191,8 @@ void Tmux::bind(const string &pane, const optional<Ref> &ref) {
     if (ref) {
         check_ref(*ref);
         value = ref->key();
+        if (!ref->track_id.empty())
+            value += ":" + ref->id;
         if (!ref->direct_ssh && !ref->resume.empty())
             value += ":" + ref->resume;
     }

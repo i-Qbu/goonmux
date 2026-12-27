@@ -81,7 +81,9 @@ void Workspace::bind(const optional<Ref> &ref) {
     if (ref && !ref->direct_ssh)
         resolve(load_config(root), *ref);
     const auto [pane, old] = backend.current();
-    if (ref && ref->direct_ssh && old && old != ref)
+    // Allow the user to upgrade an ordinary login to tracking for the same host.
+    const bool upgrade = ref && !ref->track_id.empty() && old == Ref{ref->id, "", true};
+    if (ref && ref->direct_ssh && old && old != ref && !upgrade)
         throw runtime_error("This pane is already registered. Run goonmux unbind first");
     optional<string> raw;
     read(raw);
@@ -92,6 +94,8 @@ void Workspace::bind(const optional<Ref> &ref) {
         backend.bind(pane, old);
         throw;
     }
+    if (old && old != ref)
+        forget_ssh(root, *old);
 }
 
 void Workspace::watch() {
@@ -154,11 +158,12 @@ static bool confirm(const string &question) {
     return received && (answer == "y" || answer == "Y" || answer == "yes");
 }
 
-static int launch(const Job &job) {
-    auto previous = signal(SIGINT, SIG_IGN);
+int spawn_job(const Job &job, int output) {
     auto pid = fork();
     if (pid == 0) {
         signal(SIGINT, SIG_DFL);
+        if (output >= 0 && dup2(output, STDOUT_FILENO) < 0)
+            _exit(126);
         if (chdir(job.cwd.c_str()) < 0) {
             perror("goonmux: process cwd");
             _exit(126);
@@ -170,13 +175,19 @@ static int launch(const Job &job) {
             _exit(127);
         }
     }
-    if (pid < 0) {
-        signal(SIGINT, previous);
+    if (pid < 0)
         throw runtime_error("Cannot start process");
-    }
-    int status = wait_child(pid);
-    signal(SIGINT, previous);
-    return status;
+    return pid;
+}
+
+static int launch(const Ref &ref, const Job &job) {
+    // Let the foreground child handle interrupts, including during authentication.
+    struct InterruptGuard {
+        using Handler = void (*)(int);
+        Handler previous = signal(SIGINT, SIG_IGN);
+        ~InterruptGuard() { signal(SIGINT, previous); }
+    } guard;
+    return job.track_tmux ? tracked_ssh(ref, job) : wait_child(spawn_job(job));
 }
 
 int execute(const Ref &ref, const Job &job, bool restoring) {
@@ -188,7 +199,9 @@ int execute(const Ref &ref, const Job &job, bool restoring) {
     string target = job.ssh_destination;
     if (ssh && !ref.resume.empty())
         target += " (tmux " + ref.resume + ")";
-    if ((!ref.direct_ssh && !job.read_only) || (restoring && job.mode == Mode::confirm)) {
+    bool auto_resume = restoring && ref.direct_ssh && job.track_tmux && has_ssh_record(ref, job);
+    if ((!ref.direct_ssh && !job.read_only) ||
+        (restoring && job.mode == Mode::confirm && !auto_resume)) {
         if (!isatty(0)) {
             std::cerr << "Skipping " << ref.id << ": confirmation requires a terminal\n";
             return 0;
@@ -201,7 +214,7 @@ int execute(const Ref &ref, const Job &job, bool restoring) {
             return 0;
     }
     for (;;) {
-        int status = launch(job);
+        int status = launch(ref, job);
         // OpenSSH reports both network and authentication errors as 255.
         // Never repeat a login without consent, or replay other registered jobs.
         if (!ssh || status != 255 || !confirm("SSH exited (255). Reconnect to " + target + "?"))
