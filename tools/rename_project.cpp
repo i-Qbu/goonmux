@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 goonmux contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // One-time macOS project migration. Keep the VM lock across both renames.
 #include <cerrno>
 #include <cstdio>

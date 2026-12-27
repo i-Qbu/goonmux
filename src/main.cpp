@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 goonmux contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 #include "goonmux.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -13,7 +16,11 @@ constexpr auto usage =
     "       goonmux run | unbind\n"
     "The default action opens your workspace. Run ssh, bind, run and unbind inside a goonmux pane.\n"
     "SSH saves the destination before connecting. Run unbind to remove it.\n"
-    "SSH tracks remote tmux by default. Use --plain for a login shell or --session to pin a name.\n";
+    "SSH tracks remote tmux by default. Use --plain for a login shell or --session to pin a name.\n"
+    "\nCopyright (C) 2026 goonmux contributors\n"
+    "You may redistribute goonmux under GNU AGPL version 3 only (AGPL-3.0-only).\n"
+    "This program comes with no warranty.\n"
+    "Source and license: https://github.com/i-Qbu/goonmux\n";
 
 int main_cli(int argc, char **argv) {
     string action = argc == 1 ? "open" : argv[1];

@@ -140,8 +140,18 @@ Ghostty とターミナル.app など、2つの端末で同じプロジェクト
 - 見つからない作業場所はホームに退避し、元のパスを保持します。登録した処理の `cwd` がなければ、その処理は起動しません。
 - `workspace.json` が破損していると、保存と新規復元を停止します。自動保存のエラーは `watch.log` に残ります。元ファイルを保全し、`workspace.json.bak` に前世代の保存があるか確認してください。復旧を試すときは別の非公開ディレクトリにバックアップを `workspace.json` としてコピーしてください。プロセス登録がある場合は `processes.json` の内容と起動設定も確認してください。
 
-[設計](DESIGN.md) · [開発とテスト](CONTRIBUTING.md) · [課題一覧](https://github.com/i-Qbu/goonmux/issues)
+[設計](DESIGN.md) · [開発とテスト](CONTRIBUTING.md) · [課題一覧](https://github.com/i-Qbu/goonmux/issues) · [ライセンス](#ライセンス)
 
 ## macOS の再起動試験
 
 Apple silicon の Mac では `make vm-check` で標準の仮想化機能が使えるか確認できます。ゲストだけを再起動する手順は [macOS VM 試験](tests/macos/README.md) を参照してください。
+
+## ライセンス
+
+Copyright © 2026 goonmux contributors
+
+goonmux は [GNU Affero General Public License バージョン3](LICENSE)（`AGPL-3.0-only`）の下で提供します。適用するのはバージョン3のみです。
+
+実行ファイルを配布する場合は、第6条に従ってその版に対応するソースコードを入手できるようにしてください。改変版をネットワーク経由で利用者が対話的に操作できるようにする場合は、第13条に従い、その利用者が改変版の対応するソースコードを無償で取得できる方法をわかりやすく提示してください。
+
+[goonmux のソースコード](https://github.com/i-Qbu/goonmux) は GitHub で公開しています。tmux、OpenSSH、simdjson、OpenSSL などの外部ソフトウェアには、それぞれのライセンスが適用されます。
