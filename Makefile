@@ -7,7 +7,7 @@ ifeq ($(shell uname -s),Linux)
 LDLIBS += -lcrypto -lutil
 endif
 
-CORE = build/os.o build/workspace.o build/json.o build/tmux.o
+CORE = build/os.o build/workspace.o build/json.o build/tmux.o build/ssh.o
 .PHONY: all test timed integration terminal-test clean
 all: goonmux
 

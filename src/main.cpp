@@ -8,12 +8,12 @@ namespace {
 using namespace goonmux;
 constexpr auto usage =
     "Usage: goonmux [open|prepare|save|status|watch]\n"
-    "       goonmux ssh [user@]host [--session NAME]\n"
+    "       goonmux ssh [user@]host [--plain | --session NAME]\n"
     "       goonmux bind ID [--resume-id ID]\n"
     "       goonmux run | unbind\n"
     "The default action opens your workspace. Run ssh, bind, run and unbind inside a goonmux pane.\n"
     "SSH saves the destination before connecting. Run unbind to remove it.\n"
-    "Use --session to attach to an existing remote tmux session.\n";
+    "SSH tracks remote tmux by default. Use --plain for a login shell or --session to pin a name.\n";
 
 int main_cli(int argc, char **argv) {
     string action = argc == 1 ? "open" : argv[1];
@@ -25,7 +25,9 @@ int main_cli(int argc, char **argv) {
     if (action == "bind" || action == "ssh") {
         bool direct = action == "ssh";
         if (argc == 3)
-            ref = Ref{argv[2], "", direct};
+            ref = Ref{argv[2], "", direct, direct ? new_track_id() : ""};
+        else if (direct && argc == 4 && string(argv[3]) == "--plain")
+            ref = Ref{argv[2], "", true};
         else if (argc == 5 && string(argv[3]) == (direct ? "--session" : "--resume-id") && *argv[4])
             ref = Ref{argv[2], argv[4], direct};
         else
@@ -53,12 +55,16 @@ int main_cli(int argc, char **argv) {
     if (action == "run")
         return workspace.run_pane(false);
     if (action == "ssh") {
-        auto job = resolve({}, *ref);
         {
             Lock gate(root / "state.lock");
+            if (!ref->track_id.empty()) {
+                auto old = backend.current().second;
+                if (old && !old->track_id.empty() && old->id == ref->id)
+                    ref = old;
+            }
             workspace.bind(ref);
         }
-        return execute(*ref, job, false);
+        return execute(*ref, resolve({}, *ref), false);
     }
     if (action == "_pane") {
         try {

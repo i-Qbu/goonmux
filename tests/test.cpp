@@ -8,6 +8,7 @@
 #include <functional>
 #include <iostream>
 #include <poll.h>
+#include <source_location>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -53,11 +54,13 @@ static void rejects(auto test) {
     }
     throw runtime_error("Expected rejection");
 }
-static void until(auto test, int seconds = 8) {
+static void until(auto test, int seconds = 8,
+                  std::source_location caller = std::source_location::current()) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
     while (!test()) {
         if (std::chrono::steady_clock::now() >= deadline)
-            throw runtime_error("Timed out waiting for test condition");
+            throw runtime_error("Timed out in " + string(caller.function_name()) + " at line " +
+                                std::to_string(caller.line()));
         std::this_thread::sleep_for(40ms);
     }
 }
@@ -539,6 +542,54 @@ static string ssh_snapshot(const string &binding) {
     return R"({"version":3,"focus":0,"windows":[{"layout":"b25d,80x24,0,0,0","paths":["/"],"focus":0,"processes":[)" +
            binding + "]}]}";
 }
+static const string track_id = "abcd0123abcd0123abcd0123abcd0123";
+static Ref tracked_ref(string id = track_id) {
+    auto data = ssh_snapshot(R"({"ssh":"alice@lab","track_id":")" + id + "\"}");
+    data[data.find('3')] = '4';
+    return decode(data).windows.at(0).panes.at(0).process.value();
+}
+static void tracked_bindings() {
+    Temp t;
+    pane_env(t);
+    auto ref = tracked_ref();
+    Tmux b(t.root);
+    Workspace w(t.root, b);
+    w.bind(ref);
+    CHECK(b.current().second == ref);
+    auto saved = decode(get(t.state));
+    CHECK(saved == single("/", ref));
+    saved.windows.push_back(single("/", tracked_ref(string(32, 'a'))).windows.front());
+    write_file(t.state, encode(saved));
+    Fixture f(t.root);
+    Workspace(t.root, f).ensure();
+    CHECK(f.started.size() == 2 && f.data == saved);
+    for (string bad : {"", "../file", "x", "abcd0123abcd0123abcd0123abcd012Z"})
+        rejects([&] { tracked_ref(bad); });
+    // A copied snapshot alone cannot authorize an unattended SSH login.
+    Pty p({cli, "_pane"});
+    p.expect("[y/N]");
+    p.send("n\nexit 0\n");
+    CHECK(p.finish() == 0);
+    auto record = t.root / ("ssh-" + track_id + ".session");
+    auto job = resolve({}, ref);
+    write_file(record, label("elsewhere") + "\n123-456-789-$2");
+    CHECK(!has_ssh_record(ref, job));
+    write_file(record, label("alice@lab") + "\n123-456-789-$2';exit");
+    CHECK(!has_ssh_record(ref, job));
+    write_file(record, label("alice@lab") + "\n123-456-789-$2");
+    CHECK(has_ssh_record(ref, job));
+    CHECK(run({cli, "unbind"}).status == 0);
+    CHECK(!fs::exists(record));
+}
+static void tracked_profile() {
+    Temp t;
+    offline_ssh(t, R"(,"track_tmux":true,"mode":"auto","read_only":true)");
+    auto jobs = load_config(t.root);
+    CHECK(resolve(jobs, {"remote", ""}).mode == Mode::automatic);
+    rejects([&] { resolve(jobs, {"remote", "pinned"}); });
+    config(t, "[]", R"(,"track_tmux":true)");
+    rejects([&] { load_config(t.root); });
+}
 static void ssh_direct() {
     Temp t;
     pane_env(t);
@@ -852,6 +903,118 @@ static void live_ssh() {
     t.action("prepare");
     CHECK(get(t.root / "attempts") == "me@lab.invalid\n");
 }
+// Use an isolated tmux server on a PTY. Only replace the SSH transport, leaving
+// the real remote bootstrap, selection, tracking and persistence in the test.
+struct Remote : Temp {
+    fs::path record = root / ("ssh-" + track_id + ".session");
+    Args connect{"", "track-test"};
+    Remote() { connect[0] = self; }
+    string tm(Args args) {
+        Args cmd{"tmux", "-S", root / ("tmux-" + std::to_string(getuid())) / "default", "-f",
+                 "/dev/null"};
+        cmd.insert(cmd.end(), args.begin(), args.end());
+        auto r = run(cmd);
+        if (r.status && args[0] != "kill-server")
+            throw runtime_error(r.err);
+        return r.out;
+    }
+    ~Remote() {
+        try {
+            tm({"kill-server"});
+        } catch (...) {
+        }
+    }
+    void attached(const string &name) {
+        until([&] { return tm({"list-clients", "-F", "#{client_session}"}) == name + "\n"; });
+    }
+    void recorded(const string &name) {
+        auto key = tm({"display-message", "-p", "-t", name + ":",
+                       "#{pid}-#{start_time}-#{session_created}-#{session_id}"});
+        CHECK(!key.empty());
+        key.pop_back();
+        until([&] { return fs::exists(record) && get(record).find(key) != string::npos; });
+    }
+};
+static void track_manual() {
+    Remote t;
+    auto restore = t.connect;
+    restore.push_back("restore");
+    {
+        Pty shell(t.connect);
+        shell.expect("Create");
+        shell.send("n\n");
+        shell.send("tmux -f /dev/null new-session -s build\n");
+        until(
+            [&] { return fs::exists(t.root / ("tmux-" + std::to_string(getuid())) / "default"); });
+        t.attached("build");
+        t.recorded("build");
+        t.tm({"new-session", "-d", "-s", "run"});
+        t.tm({"switch-client", "-t", "=run"});
+        t.recorded("run");
+        CHECK(shell.output.find("]777;goonmux") == string::npos);
+    }
+    until([&] { return t.tm({"list-clients"}).empty(); });
+    auto pid = t.tm({"list-panes", "-t", "run:", "-F", "#{pane_pid}"});
+    t.tm({"rename-session", "-t", "=run", "renamed"});
+    t.tm({"send-keys", "-t", "renamed:", "echo still-running-$$", "Enter"});
+    Pty recovered(restore);
+    recovered.expect("still-running-" + pid.substr(0, pid.size() - 1));
+    t.attached("renamed");
+    CHECK(recovered.output.find("[y/N]") == string::npos);
+    recovered.send("\002d");
+    CHECK(recovered.finish() == 0);
+    // The name alone is not proof of identity, even with a single candidate.
+    t.tm({"kill-session", "-t", "=renamed"});
+    t.tm({"rename-session", "-t", "=build", "renamed"});
+    Pty stale(restore);
+    stale.expect("Choose");
+    CHECK(t.tm({"list-clients"}).empty());
+    stale.send("1\n");
+    t.attached("renamed");
+    t.recorded("renamed");
+    stale.send("\002d");
+    CHECK(stale.finish() == 0);
+}
+static void track_selection() {
+    Remote t;
+    {
+        Pty first(t.connect);
+        first.expect("Create");
+        first.send("y\n");
+        until(
+            [&] { return fs::exists(t.root / ("tmux-" + std::to_string(getuid())) / "default"); });
+        t.attached("0");
+        t.recorded("0");
+        first.send("\002d");
+        CHECK(first.finish() == 0);
+    }
+    fs::remove(t.record);
+    Pty sole(t.connect);
+    t.attached("0");
+    t.recorded("0");
+    sole.send("\002d");
+    CHECK(sole.finish() == 0);
+    fs::remove(t.record);
+    t.tm({"new-session", "-d", "-s", "z-last"});
+    // Keep another terminal on session 0 while the new client selects z-last.
+    Pty other({"tmux", "-S", t.root / ("tmux-" + std::to_string(getuid())) / "default",
+               "attach-session", "-t", "=0"});
+    t.attached("0");
+    Pty menu(t.connect);
+    menu.expect("Choose");
+    CHECK(menu.output.find("z-last") != string::npos);
+    menu.send("99\n2\n");
+    until([&] {
+        auto names = t.tm({"list-clients", "-F", "#{client_session}"});
+        return names == "0\nz-last\n" || names == "z-last\n0\n";
+    });
+    t.recorded("z-last");
+    menu.send("\002d");
+    CHECK(menu.finish() == 0);
+    t.attached("0");
+    other.send("\002d");
+    CHECK(other.finish() == 0);
+}
 static void reconnect() {
     Live t;
     auto lock = t.root / "watch.lock";
@@ -895,6 +1058,18 @@ static void reconnect() {
 
 int main(int argc, char **argv) {
     umask(0077);
+    if (argc >= 2 && string(argv[1]) == "track-test") {
+        try {
+            setenv("TMUX_TMPDIR", getenv("GOONMUX_HOME"), 1);
+            auto ref = tracked_ref();
+            auto job = resolve({}, ref);
+            job.command = {"/bin/sh", "-c"};
+            return execute(ref, job, argc == 3);
+        } catch (const std::exception &e) {
+            std::cerr << e.what() << '\n';
+            return 1;
+        }
+    }
     if (fs::path(argv[0]).filename() == "tmux")
         return fake_tmux(Args(argv, argv + argc));
     if (argc > 1 && string(argv[1]) == "double") {
@@ -924,6 +1099,8 @@ int main(int argc, char **argv) {
                  {"SSH auto start and cancel retry", ssh_auto_cancel},
                  {"direct SSH binding without config", ssh_direct},
                  {"SSH CLI safeguards", ssh_cli},
+                 {"tracked SSH binding and consent", tracked_bindings},
+                 {"tracked SSH profile validation", tracked_profile},
                  {"SSH and ordinary process isolation", ssh_isolation},
                  {"process restoration", process_restore},
                  {"binding and literal argv", binding},
@@ -931,6 +1108,9 @@ int main(int argc, char **argv) {
                  {"cancel confirmation", cancel_prompt},
                  {"missing job directory", missing_job_directory},
                  {"live tail under PTY", log_monitor}};
+    else if (suite == "tracking")
+        tests = {{"manually created tmux, switch and recover", track_manual},
+                 {"create, sole candidate and menu", track_selection}};
     else if (suite == "timed")
         tests = {{"watch lock, 30s save and corruption", timed}};
     else if (suite == "integration")
@@ -938,6 +1118,8 @@ int main(int argc, char **argv) {
                  {"missing path and corruption", safeguard},
                  {"cold process start", live_process},
                  {"cold SSH start and live reuse", live_ssh},
+                 {"manually created tmux, switch and recover", track_manual},
+                 {"create, sole candidate and menu", track_selection},
                  {"PTY reconnect and watcher", reconnect}};
     else
         return 2;

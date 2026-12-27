@@ -59,6 +59,10 @@ Args ssh_command(const string &destination, const optional<string> &config = {})
 }
 } // namespace
 void check_ref(const Ref &ref) {
+    if (!ref.track_id.empty() &&
+        (!ref.direct_ssh || !ref.resume.empty() || ref.track_id.size() != 32 ||
+         ref.track_id.find_first_not_of("0123456789abcdef") != string::npos))
+        throw runtime_error("Invalid SSH tracking ID");
     if (ref.direct_ssh) {
         check_destination(ref.id);
         check_session(ref.resume);
@@ -76,7 +80,7 @@ Snapshot decode(const string &raw) {
     simdjson::dom::parser parser;
     auto root = fields(parser.parse(raw).value(), {"version", "focus", "windows"});
     auto version = root.at("version").get_uint64().value();
-    if (version < 1 || version > 3)
+    if (version < 1 || version > 4)
         throw runtime_error("Unsupported snapshot version");
     Snapshot result{root.at("focus").get_uint64().value(), {}};
     Args names{"layout", "focus", "paths"};
@@ -98,11 +102,16 @@ Snapshot decode(const string &raw) {
                 auto &pane = w.panes.at(i++);
                 if (v.is_null())
                     continue;
-                auto values = fields(v, {}, {"id", "ssh", "resume_id"});
+                auto values = fields(v, {}, {"id", "ssh", "resume_id", "track_id"});
                 const bool direct = values.contains("ssh");
-                if (direct == values.contains("id") || (direct && version != 3))
+                if (direct == values.contains("id") || (direct && version < 3))
                     throw runtime_error("Invalid process reference");
                 Ref ref{text(values.at(direct ? "ssh" : "id")), {}, direct};
+                if (values.contains("track_id")) {
+                    ref.track_id = text(values.at("track_id"));
+                    if (version < 4 || ref.track_id.empty())
+                        throw runtime_error("Invalid SSH tracking ID");
+                }
                 if (values.contains("resume_id")) {
                     ref.resume = text(values.at("resume_id"));
                     if (ref.resume.empty())
@@ -123,7 +132,9 @@ string encode(const Snapshot &data) {
     for (auto &w : data.windows)
         for (auto &p : w.panes)
             if (p.process)
-                version = std::max(version, p.process->direct_ssh ? 3 : 2);
+                version = std::max(version, !p.process->track_id.empty() ? 4
+                                            : p.process->direct_ssh      ? 3
+                                                                         : 2);
     std::ostringstream out;
     out << "{\n  \"version\": " << version << ",\n  \"focus\": " << data.focus
         << ",\n  \"windows\": [";
@@ -150,6 +161,8 @@ string encode(const Snapshot &data) {
                     continue;
                 }
                 out << (ref->direct_ssh ? "{\"ssh\": " : "{\"id\": ") << std::quoted(ref->id);
+                if (!ref->track_id.empty())
+                    out << ", \"track_id\": " << std::quoted(ref->track_id);
                 if (!ref->resume.empty())
                     out << ", \"resume_id\": " << std::quoted(ref->resume);
                 out << '}';
@@ -174,19 +187,23 @@ Config load_config(const fs::path &root) {
     for (auto [name, item] : processes) {
         check_ref({string(name), {}});
         auto f =
-            fields(item, {"cwd"}, {"executable", "argv", "ssh", "ssh_config", "mode", "read_only"});
+            fields(item, {"cwd"},
+                   {"executable", "argv", "ssh", "ssh_config", "track_tmux", "mode", "read_only"});
         Job job{text(f.at("cwd")), {}, Mode::manual, false};
         check_path(job.cwd);
         if (f.contains("ssh")) {
             if (f.contains("executable") || f.contains("argv"))
                 throw runtime_error("SSH profiles cannot specify executable or argv");
             job.ssh_destination = text(f.at("ssh"));
+            if (f.contains("track_tmux"))
+                job.track_tmux = f.at("track_tmux").get_bool().value();
             optional<string> config;
             if (f.contains("ssh_config"))
                 config = text(f.at("ssh_config"));
             job.command = ssh_command(job.ssh_destination, config);
         } else {
-            if (!f.contains("executable") || !f.contains("argv") || f.contains("ssh_config"))
+            if (!f.contains("executable") || !f.contains("argv") || f.contains("ssh_config") ||
+                f.contains("track_tmux"))
                 throw runtime_error("Expected ssh or executable and argv");
             job.command.push_back(text(f.at("executable")));
             check_path(job.command.front());
@@ -215,11 +232,14 @@ Job resolve(const Config &jobs, const Ref &ref) {
     if (!ref.direct_ssh && !jobs.contains(ref.id))
         throw runtime_error("Unknown process ID: " + ref.id);
     auto job = ref.direct_ssh
-                   ? Job{fs::current_path(), ssh_command(ref.id), Mode::confirm, false, ref.id}
+                   ? Job{fs::current_path(),   ssh_command(ref.id), Mode::confirm, false, ref.id,
+                         !ref.track_id.empty()}
                    : jobs.at(ref.id);
     auto &args = job.command;
     if (!job.ssh_destination.empty()) {
         if (!ref.resume.empty()) {
+            if (job.track_tmux)
+                throw runtime_error("Choose track_tmux or a fixed session, not both");
             // OpenSSH joins remote arguments for the login shell. Restrict the name
             // to a safe token and quote tmux's exact-match '=' even for zsh.
             check_session(ref.resume);
