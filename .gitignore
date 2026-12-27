@@ -1,0 +1,17 @@
+/build/
+/goonmux
+/goonmux.dSYM/
+/goonmux.vm/
+*.ipsw
+/ReMux.vm/
+/HANDOFF.md
+/TEST.txt
+.DS_Store
+*.pem
+*.key
+*.raw
+*.vm/
+workspace.json*
+processes.json
+ssh-*.session
+watch.log
