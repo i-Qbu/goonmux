@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 goonmux contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // macOS-only bridge to Apple's Objective-C framework. No host reboot API.
 #import <AppKit/AppKit.h>
 #import <Virtualization/Virtualization.h>

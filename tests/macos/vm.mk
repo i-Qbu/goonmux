@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 goonmux contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
 .PHONY: vm vm-check vm-kit vm-test
 build/goonmux-vm: tests/macos/vm.mm tests/macos/vm.entitlements | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc -fblocks -mmacosx-version-min=13.0 $< -o $@ -framework AppKit -framework Virtualization
@@ -15,9 +18,10 @@ vm-check: build/goonmux-vm
 
 vm-kit: build/vm-kit
 
-build/vm-kit: goonmux build/goonmux-check build/goonmux-tests tests/macos/vm.mk $(shell command -v tmux)
+build/vm-kit: goonmux build/goonmux-check build/goonmux-tests tests/macos/vm.mk LICENSE $(shell command -v tmux)
 	@set -eu; kit=$$(mktemp -d build/guest.XXXXXXXX); mkdir "$$kit/build"; \
 	cp goonmux build/goonmux-check "$$kit"; cp build/goonmux-tests "$$kit/build"; \
+	cp LICENSE "$$kit/LICENSE.goonmux"; \
 	cp "$$(command -v tmux)" "$$kit/tmux"; \
 	for exe in goonmux goonmux-check tmux build/goonmux-tests; do \
 		chmod u+w "$$kit/$$exe"; location=@loader_path; if test "$$exe" = build/goonmux-tests; then location=@loader_path/..; fi; \

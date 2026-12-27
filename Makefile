@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 goonmux contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
 CXX ?= c++
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic

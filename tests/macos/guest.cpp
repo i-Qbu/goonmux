@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 goonmux contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 #include "boot.hpp"
 #include "goonmux.hpp"
 #include <chrono>

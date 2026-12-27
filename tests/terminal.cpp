@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 goonmux contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Run in two real terminal apps. Only this test's server sees the test job.
 #include "goonmux.hpp"
 #include <algorithm>
